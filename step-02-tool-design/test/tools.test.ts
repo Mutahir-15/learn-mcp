@@ -11,6 +11,12 @@ const toolSchema = z.object({
 		required: z.array(z.string()).optional(),
 		properties: z.record(z.string(), z.unknown()).optional(),
 	}),
+	outputSchema: z
+		.object({
+			type: z.string(),
+			properties: z.record(z.string(), z.unknown()).optional(),
+		})
+		.optional(),
 	annotations: z
 		.object({
 			readOnlyHint: z.boolean().optional(),
@@ -86,6 +92,8 @@ it("lists the four notes tools with required inputs and safety annotations", asy
 	for (const tool of tools) {
 		expect(tool.title).toBeTruthy();
 		expect(tool.description.length).toBeGreaterThan(20);
+		// Every tool advertises the shape of its structuredContent.
+		expect(tool.outputSchema).toMatchObject({ type: "object" });
 	}
 
 	const byName = new Map(tools.map((tool) => [tool.name, tool]));
@@ -94,22 +102,56 @@ it("lists the four notes tools with required inputs and safety annotations", asy
 	expect(byName.get("delete_note")?.inputSchema.required).toEqual(["id"]);
 	expect(byName.get("list_notes")?.inputSchema.required ?? []).toEqual([]);
 
-	expect(byName.get("list_notes")?.annotations).toMatchObject({
+	expect(byName.get("list_notes")?.annotations).toEqual({
 		readOnlyHint: true,
 		destructiveHint: false,
+		idempotentHint: true,
+		openWorldHint: false,
 	});
-	expect(byName.get("get_note")?.annotations).toMatchObject({
+	expect(byName.get("get_note")?.annotations).toEqual({
 		readOnlyHint: true,
 		destructiveHint: false,
+		idempotentHint: true,
+		openWorldHint: false,
 	});
-	expect(byName.get("create_note")?.annotations).toMatchObject({
+	expect(byName.get("create_note")?.annotations).toEqual({
 		readOnlyHint: false,
 		destructiveHint: false,
+		idempotentHint: false,
+		openWorldHint: false,
 	});
-	expect(byName.get("delete_note")?.annotations).toMatchObject({
+	expect(byName.get("delete_note")?.annotations).toEqual({
 		readOnlyHint: false,
 		destructiveHint: true,
+		idempotentHint: true,
+		openWorldHint: false,
 	});
+});
+
+it("returns a short text summary alongside structured content for every tool", async () => {
+	const note = await create("Karachi Foods", "Wants a price list on Friday.");
+
+	const calls: Array<[string, object]> = [
+		["create_note", { title: "Second note", body: "Another body." }],
+		["list_notes", {}],
+		["get_note", { id: note.id }],
+		["delete_note", { id: note.id }],
+	];
+	for (const [name, args] of calls) {
+		const result = await callTool(name, args);
+		expect(result?.isError).toBeUndefined();
+		expect(result?.structuredContent).toBeTypeOf("object");
+		expect(result?.content).toHaveLength(1);
+		expect(result?.content[0]?.type).toBe("text");
+		expect(result?.content[0]?.text.length).toBeGreaterThan(0);
+	}
+
+	const created = await callTool("create_note", { title: "Text check", body: "Body." });
+	expect(created?.content[0]?.text).toMatch(/^Created note \S+: Text check$/);
+	const deleted = await callTool("delete_note", {
+		id: noteSchema.parse(created?.structuredContent).id,
+	});
+	expect(deleted?.content[0]?.text).toMatch(/^Deleted note \S+: Text check$/);
 });
 
 it("create_note stores a note and returns its full shape with defaults", async () => {
